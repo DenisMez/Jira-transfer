@@ -61,6 +61,8 @@ async function prepareLocalUpdate(s,key) {
   return {payload,limit:limit.uploadLimit,deadlineKey};
 }
 async function updateRedmine(s,files,target) {
+  const canonical=C.redmineIssue(target.url);if(!canonical)throw Error('Не распознан адрес существующей задачи Redmine.');
+  target={...target,...canonical};
   const encoded=[];
   for(const file of files){if(file.blob.size>50*1024*1024)throw Error('Файл больше 50 МБ: '+file.name);encoded.push({name:file.name,type:file.blob.type,data:await blobData(file.blob)});}
   const tab=await tabFor(target.url,true);
@@ -71,9 +73,22 @@ async function updateRedmine(s,files,target) {
   job.stage='done';await save();await recordCompletion();
   log('Задача Redmine №'+target.id+' обновлена. Описание, срок, постановщик и вложения проверены. Статус и исполнитель сохранены.');
 }
+async function recoverRedmine(s) {
+  // An uncertain POST is never repeated here, even if the lookup fails or is empty.
+  if(!job||C.destinationOf(job)!=='redmine'||job.source!==issue.url||s.destination!=='redmine')throw Error('Сначала проверьте предыдущий перенос в выбранной ранее системе.');
+  if(job.fingerprint){const original=JSON.parse(job.fingerprint).s;if(original)s={...original,redmine:C.redmineBase(original.redmine)};}
+  log('Ответ Redmine не подтверждён. Проверяю созданную задачу по конечному номеру…');
+  const target=await findExisting(s,job);
+  if(!target)throw Error('Создание не подтверждено: задача не найдена. Повторная отправка заблокирована. Проверьте Redmine вручную.');
+  job.result=target.url;job.target=target;job.stage='preparing';job.mode='update';await save();
+  log('Задача Redmine №'+target.id+' найдена. Нажмите «Перенести / обновить», чтобы проверить и актуализировать её данные и файлы.');
+}
 async function transfer() {
   const s=settings();if(!issue||issue.key!==s.jira.key)throw Error('Сначала прочитайте эту задачу.');
-  if(job?.stage==='sending')throw Error('Сначала проверьте результат предыдущего создания в системе назначения.');
+  if(job?.stage==='sending'){
+    if(C.destinationOf(job)==='redmine'&&s.destination==='redmine')return recoverRedmine(s);
+    throw Error('Сначала проверьте результат предыдущего создания в системе назначения.');
+  }
   const pending=job&&['uploading','updating'].includes(job.stage);
   if(pending&&(job.source!==issue.url||C.destinationOf(job)!==s.destination))throw Error('Сначала завершите предыдущий перенос в выбранной ранее системе.');
   if(pending&&!job.sourceIssue){job.sourceIssue=structuredClone(issue);if(job.localKey&&!job.mode)job.mode='update';}
@@ -86,6 +101,7 @@ async function transfer() {
   const origins=[...new Set([...urls,...issue.images].map(u=>new URL(u).origin+'/*'))];
   if(!await API.permissions.contains({origins}))throw Error('После обновления появились страницы, к которым нет доступа. Проверьте список и нажмите «Перенести» ещё раз для выдачи разрешения.');
   const fingerprint=JSON.stringify({source:issue.url,description:issue.description,updated:issue.updated,images:issue.images,urls,s});
+  if(pending&&job.fingerprint){const previous=JSON.parse(job.fingerprint);if(previous.s?.redmine){previous.s.redmine=C.redmineBase(previous.s.redmine);job.fingerprint=JSON.stringify(previous);}}
   if(pending&&job.fingerprint!==fingerprint)throw Error('Для продолжения верните прежние дату, настройки и список страниц.');
   let target=pending?(job.target||(job.localKey?{key:job.localKey,url:job.result,subject:issue.subject}:null)):null;
   if(!pending){
@@ -106,5 +122,5 @@ async function transfer() {
     await transferLocal(s,files,prepared);reportSkippedPages();return;
   }
   if(target){await updateRedmine(s,files,target);reportSkippedPages();return;}
-  await createRedmine(s,files);reportSkippedPages();
+  await createRedmine(s,files);if(job.stage==='done')reportSkippedPages();
 }

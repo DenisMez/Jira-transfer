@@ -1,5 +1,18 @@
 /* Pure helpers are shared with the local tests. */
 globalThis.TransferCore = {
+  redmineBase(value) {
+    const u=new URL(value);
+    if(u.origin!=='https://rm.oblteh.ru'||u.username||u.password||!/^\/(?:redmine\/?)?$/.test(u.pathname)||u.search||u.hash)
+      throw Error('Укажите адрес Redmine: https://rm.oblteh.ru');
+    return u.origin;
+  },
+  redmineIssue(value) {
+    try {
+      const u=new URL(value),m=u.pathname.match(/^\/(?:redmine\/)?issues\/(\d+)\/?$/);
+      if(u.origin!=='https://rm.oblteh.ru'||u.username||u.password||!m)return null;
+      return {id:m[1],url:u.origin+'/issues/'+m[1]};
+    }catch{return null;}
+  },
   unavailableArchiveReason(error) {
     const text=String(error?.message||error||'');
     if(/Frame with ID \d+ is showing error page|chrome-error:\/\//i.test(text))return 'Сайт не открылся: Chrome показал страницу ошибки.';

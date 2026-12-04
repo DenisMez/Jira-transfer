@@ -14,10 +14,12 @@ function setup(job) {
   vm.runInContext(`issue={key:'X-1',url:'https://jira.mos.social/browse/X-1'};job=${JSON.stringify(job)};`,ctx);
   return ctx;
 }
-test('uncertain submission blocks rereading and sending before any network or mutation',async()=>{
+test('uncertain submission blocks rereading and never repeats POST when lookup is empty',async()=>{
   const ctx=setup({source:'https://jira.mos.social/browse/X-1',stage:'sending'});
   await assert.rejects(vm.runInContext('read()',ctx),/Сначала проверьте/);
-  await assert.rejects(vm.runInContext('transfer()',ctx),/Сначала проверьте/);
+  vm.runInContext('findExisting=async()=>null;',ctx);
+  await assert.rejects(vm.runInContext('transfer()',ctx),/Создание не подтверждено/);
+  assert.equal(vm.runInContext('job.stage',ctx),'sending');
 });
 test('completed transfer refreshes the source instead of stopping at local completion history',async()=>{
   const ctx=setup({source:'https://jira.mos.social/browse/X-1',stage:'done',result:'https://rm.oblteh.ru/redmine/issues/123'});

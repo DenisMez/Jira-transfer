@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <title>Перенос задач</title>
+  <path d="M15 2H49Q62 2 62 15V49Q62 62 49 62H15Q2 62 2 49V15Q2 2 15 2Z" fill="#5B3FCE"/>
+  <path d="M12 13H26Q29 13 29 16V43Q29 46 26 46H12Q9 46 9 43V16Q9 13 12 13Z" fill="#DCD4FF"/>
+  <path d="M38 20H52Q55 20 55 23V50Q55 53 52 53H38Q35 53 35 50V23Q35 20 38 20Z" fill="#FFFFFF"/>
+  <path d="M14 19H24V22H14Z M14 39H24V42H14Z" fill="#A18DE9"/>
+  <path d="M40 46H50V49H40Z" fill="#DCD4FF"/>
+  <path d="M18 29H37L32 24L36 20L48 32L36 44L32 40L37 35H18Z" fill="#E76416"/>
+</svg>

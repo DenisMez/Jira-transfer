@@ -51,8 +51,7 @@ function settings() {
   const s=Object.fromEntries(configIds.map(id=>[id,$(id).value.trim()]));
   s.destination=s.destination||'redmine';s.localType=s.localType||'Доработка';s.localDeadline=s.localDeadline||'duedate';
   s.jira=C.parseJira(s.source); C.validateDate(s.date);
-  s.redmine=C.webURL(s.redmine).replace(/\/$/,'');
-  if(s.redmine!=='https://rm.oblteh.ru/redmine') throw Error('Эта версия настроена на https://rm.oblteh.ru/redmine.');
+  s.redmine=C.redmineBase(s.redmine);
   if(!['redmine','jira'].includes(s.destination))throw Error('Выберите систему назначения.');
   return s;
 }
@@ -76,7 +75,7 @@ async function inTab(id,func,args=[]) {
 }
 // Requests execute in the website origin: browser session cookies stay in the browser.
 async function get(url, binary=false) {
-  const u=new URL(url); const tab=await tabFor(u.origin + (u.hostname==='rm.oblteh.ru'?'/redmine/issues':u.hostname==='jira.mos.social'?'/browse/'+(issue?.key||C.parseJira($('source').value).key):u.pathname));
+  const u=new URL(url); const tab=await tabFor(u.origin + (u.hostname==='rm.oblteh.ru'?'/issues':u.hostname==='jira.mos.social'?'/browse/'+(issue?.key||C.parseJira($('source').value).key):u.pathname));
   return inTab(tab.id,"fetchSource",[url,binary]);
 }
 let database;
@@ -353,21 +352,22 @@ async function createRedmine(s,files) {
   for(let i=0;i<120;i++) {
     const t=await API.tabs.get(tab.id);
     if(t.status==='complete') {
-      const m=t.url?.match(/^https:\/\/rm\.oblteh\.ru\/redmine\/issues\/\d+(?:[?#].*)?$/);
+      const m=C.redmineIssue(t.url);
       if(m) {
-        job.result=t.url;job.stage='done';await save();await recordCompletion();
+        job.result=m.url;job.stage='done';await save();await recordCompletion();
         const verification=await inTab(tab.id,"verifyRedmine",[files.map(f=>f.name),issue.images.map(url=>issue.imageNames[url])]);
         if(verification.missing.length)log('Задача создана, но не все вложения найдены: '+verification.missing.join(', ')+'. Проверьте задачу вручную; повторное создание заблокировано.');
         else if(verification.notRendered.length)log('Задача создана с вложениями, но отображение картинок в описании не подтверждено: '+verification.notRendered.join(', ')+'. Проверьте описание; повторное создание заблокировано.');
         else log('Задача создана; вложения и изображения в описании проверены. Проверьте оформление и дату в Redmine.');
         return;
       }
-      const errors=await inTab(tab.id,"redmineErrors");
-      if(errors){job.stage='preparing';await save();throw Error('Redmine отклонил создание: '+errors);}
+      const outcome=await inTab(tab.id,"redmineOutcome");
+      if(outcome.serverError){await recoverRedmine(s);return;}
+      if(outcome.validation){job.stage='preparing';await save();throw Error('Redmine отклонил создание: '+outcome.validation);}
     }
     await sleep(500);
   }
-  throw Error('Подтверждение не получено. Проверьте вкладку Redmine; повторная отправка заблокирована до проверки.');
+  await recoverRedmine(s);
 }
 $('read').onclick=()=>guard(read);
 $('destination').onchange=()=>{if(issue?.subject)render();showState();};
@@ -379,7 +379,7 @@ $('loadLocal').onclick=()=>guard(async()=>{
   log('Типы задач KIS: '+(project?.issuetypes||[]).map(t=>t.name).join('; ')+'. Поля выбранного типа: '+Object.entries(type?.fields||{}).map(([k,v])=>v.name+' ('+k+')'+(v.required?' — обязательное':'')).join('; '));
 });
 $('loadProjects').onclick=()=>guard(async()=>{
-  const tab=await tabFor('https://rm.oblteh.ru/redmine/issues/new');
+  const tab=await tabFor(C.redmineBase($('redmine').value)+'/issues/new');
   const options=(await redmineOptions(tab.id,'issue_project_id')).filter(o=>o.value&&!o.disabled);
   $('projects').replaceChildren();
   for(const o of options){const e=document.createElement('option');e.value=o.label.trim();$('projects').append(e);}
@@ -397,12 +397,13 @@ $('markDone').onclick=()=>guard(async()=>{
     if(!actual.fields?.description?.includes(job.source))throw Error('В задаче не найдена ссылка на исходную Jira. Проверьте выбранную задачу.');
     job.localKey=key;job.result=LOCAL+'/browse/'+key;job.stage='uploading';await save();log('Задача найдена. Повторите перенос, чтобы продолжить загрузку файлов.');
   }else{
-    const parsed=new URL(u);if(parsed.origin!=='https://rm.oblteh.ru'||!/^\/redmine\/issues\/\d+$/.test(parsed.pathname))throw Error('Укажите ссылку на созданную задачу Redmine.');job.result=u;job.stage='done';await save();await recordCompletion();log('Ссылка сохранена.');
+    const parsed=C.redmineIssue(u);if(!parsed)throw Error('Укажите ссылку на созданную задачу Redmine.');job.result=parsed.url;job.stage='done';await save();await recordCompletion();log('Ссылка сохранена.');
   }
 });
 (async()=>{
   const state=await API.storage.local.get(['settings','issue','job','extra','lastReset']);
   for(const id of configIds)if(state.settings?.[id])$(id).value=state.settings[id];
+  if(state.settings?.redmine){$('redmine').value=C.redmineBase(state.settings.redmine);await API.storage.local.set({settings:{...state.settings,redmine:$('redmine').value}});}
   issue=state.issue;job=state.job;if(issue)render();if(state.extra)$('extra').value=state.extra;showState();
   if(job?.stage==='sending')log('Предыдущая отправка не подтверждена. Проверьте систему назначения.');
   else if(!job&&state.lastReset)log('Предыдущий перенос сброшен. Можно начать новый перенос.');

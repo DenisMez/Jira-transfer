@@ -21,7 +21,8 @@ function paint(s){
   $('result').hidden=!s.result||!same;if(s.result)$('result').href=s.result;
   $('uncertain').hidden=s.stage!=='sending'||s.busy;
   document.querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=!!s.busy||requesting);
-  $('run').disabled=!!s.busy||requesting||s.stage==='sending';
+  $('run').disabled=!!s.busy||requesting||(s.stage==='sending'&&(s.jobDestination||'redmine')!=='redmine');
+  $('run').textContent=s.stage==='sending'&&(s.jobDestination||'redmine')==='redmine'?'Проверить результат в Redmine':'2. Перенести / обновить';
 }
 async function refresh(){if(polling||requesting)return;polling=true;try{const s=await send('snapshot');if(s.ready)paint(s);}catch(e){$('status').textContent=e.message;}finally{polling=false;}}
 async function action(command){

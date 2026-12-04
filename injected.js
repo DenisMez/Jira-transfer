@@ -199,6 +199,10 @@ globalThis.Injected={
           return {missing:names.filter(name=>!links.some(text=>text.includes(name))),notRendered};
         },
 "redmineErrors":()=>document.getElementById('errorExplanation')?.innerText||'',
+"redmineOutcome":()=>({
+  validation:document.getElementById('errorExplanation')?.innerText||'',
+  serverError:/internal (?:server )?error|redmine 500 error/i.test([document.title,...document.querySelectorAll('h1,h2')].map(e=>typeof e==='string'?e:e.textContent).join(' '))
+}),
 "redmineRequesters":()=>{
   const normalize=s=>s.replace(/\*/g,'').replace(/\s+/g,' ').trim();
   const form=document.getElementById('issue_subject')?.form;
