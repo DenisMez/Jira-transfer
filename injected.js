@@ -1,5 +1,55 @@
 // Static functions executed in website tabs; no extension state is captured.
 globalThis.Injected={
+"fillLocalForm":async (s,issue,prepared,files,runId)=>{
+  try{
+    if(location.origin!=='http://jira.oblteh:8080'||document.querySelector('input[type=password]'))throw Error('Войдите в локальную Jira.');
+    for(let i=0;i<60&&!document.getElementById('summary');i++)await new Promise(r=>setTimeout(r,250));
+    const summary=document.getElementById('summary'),form=summary?.form;
+    if(!form)throw Error('Форма Jira не найдена. Откройте создание задачи вручную.');
+    if(form.dataset.obltechPrepared===runId)return {manualFields:['Проверьте подготовленную ранее форму']};
+    const manualFields=[],fields=prepared.payload.fields;
+    const set=(id,value)=>{
+      const e=document.getElementById(id)||[...form.elements].find(e=>e.name===id);
+      if(!e||e.disabled||e.readOnly||e.type==='hidden'){manualFields.push(id);return false;}
+      if(e.tagName==='SELECT'&&![...e.options].some(o=>o.value===String(value)&&!o.disabled)){manualFields.push(id);return false;}
+      e.value=String(value);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true;
+    };
+    set('summary',issue.subject);
+    const desc=document.getElementById('description');
+    const visual=[...form.querySelectorAll('iframe')].some(e=>e.offsetParent!==null);
+    if(desc&&desc.offsetParent!==null&&getComputedStyle(desc).display!=='none'&&!visual)set('description',issue.jiraDescription);else manualFields.push('Описание: переключите редактор в текстовый режим и вставьте подготовленный текст ниже');
+    for(const [key,value]of Object.entries(fields)){
+      if(['project','issuetype','summary','description'].includes(key))continue;
+      if(key==='reporter'){
+        const e=document.getElementById('reporter-field');
+        if(e&&value?.name){set('reporter-field',value.name);const hidden=document.getElementById('reporter');if(hidden)hidden.value=value.name;}
+        else manualFields.push('Постановщик: '+s.requester);
+      }else if(key==='duedate'){
+        const e=document.getElementById('duedate'),format=(e?.getAttribute('placeholder')||e?.getAttribute('data-dateformat')||'').toLowerCase();
+        const [year,month,day]=s.date.split('-');
+        if(e?.type==='date'||/y{2,4}-mm-dd/.test(format))set(key,s.date);
+        else if(/d{1,2}\.m{1,2}\.y{2,4}/.test(format))set(key,day+'.'+month+'.'+year);
+        else manualFields.push('Срок: '+day+'.'+month+'.'+year);
+      }else if(typeof value==='string'||typeof value==='number')set(key,value);
+      else if(value?.id)set(key,value.id);else manualFields.push(key);
+    }
+    const panel=document.createElement('aside');panel.id='obltech-transfer-review';panel.style.cssText='padding:16px;margin:12px;border:2px solid #0054ad;background:#f0f6ff;color:#222;';
+    const title=document.createElement('strong');title.textContent='Перенос из Jira: проверьте поля и сохраните задачу вручную';panel.append(title);
+    const note=document.createElement('p');note.textContent='Нужно проверить: '+[...new Set([...(prepared.manualFields||[]),...manualFields])].join('; ')+'. Исходная задача: '+issue.url+'. Подготовленный текст описания:';panel.append(note);
+    const text=document.createElement('textarea');text.readOnly=true;text.value=issue.jiraDescription;text.rows=7;text.style.width='100%';panel.append(text);
+    const list=document.createElement('p');list.textContent='Вложения: '+files.map(f=>f.name).join(', ')+'. Копии файлов: Загрузки/Jira-Redmine/'+issue.key+'. После сохранения нажмите в утилите «Проверить сохранённую задачу». Недостающие вложения будут добавлены автоматически.';panel.append(list);
+    form.prepend(panel);
+    const input=[...form.querySelectorAll('input[type=file]')].find(e=>!e.disabled&&e.multiple);
+    if(files.length&&input&&!prepared.existing){
+      const dt=new DataTransfer();for(const f of files)dt.items.add(new File([await(await fetch(f.data)).blob()],f.name,{type:f.type}));
+      input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+      manualFields.push('Вложения: проверьте список файлов в форме');
+    }else if(files.length)manualFields.push('Вложения будут добавлены после ручного сохранения задачи');
+    form.dataset.obltechPrepared=runId;
+    // Never submit or click Create. Jira enforces required fields when the user saves.
+    return {manualFields};
+  }catch(e){return {error:e.message};}
+},
 "searchRedmine":async (s,number)=>{
   try{
     const parse=async url=>{

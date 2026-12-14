@@ -48,6 +48,8 @@ function paint(s) {
   $('read').disabled=requesting||s.busy||s.stage==='sending';
   $('run').disabled=requesting||s.busy||(s.stage==='sending'&&(s.jobDestination||'redmine')!=='redmine');
   $('run').textContent=s.stage==='sending'&&(s.jobDestination||'redmine')==='redmine'?'Проверить результат в Redmine':'2. Перенести / обновить';
+  if(s.stage==='manual')$('run').textContent='Проверить сохранённую задачу';
+  $('result').textContent=s.stage==='manual'?'Открыть форму Jira ↗':'Открыть созданную задачу ↗';
   $('reset').disabled=requesting||s.busy;
   for(const id of ['source','date','requester','extra','destination','localType'])$(id).disabled=s.busy;
   $('links').querySelectorAll('input').forEach(e=>e.disabled=s.busy);

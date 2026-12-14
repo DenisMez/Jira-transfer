@@ -46,7 +46,6 @@ globalThis.TransferCore = {
     return name.slice(0,dot)+'-'+hash.slice(0,20)+name.slice(dot);
   },
   localUpdatePayload(fields,s,description,reporter,summary) {
-    if(!fields.summary||!fields.description)throw Error('В локальной Jira недоступно изменение названия или описания.');
     const relaxed=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,{...v,required:false}]));
     const payload=this.localPayload({fields:relaxed}, {...s,localPriority:''},description,reporter,summary);
     delete payload.fields.project;delete payload.fields.issuetype;
@@ -91,25 +90,24 @@ globalThis.TransferCore = {
   },
   localPayload(meta,s,description,me,summary) {
     const f=meta.fields||{};
-    if(f.description?.schema?.type==='object')throw Error('Локальная Jira требует другой формат описания.');
-    const fields={project:{key:'KIS'},issuetype:{id:meta.id},summary,description};
+    const manualFields=[],fields={project:{key:'KIS'},issuetype:{id:meta.id}};
+    if(f.summary)fields.summary=summary;else manualFields.push('Тема');
+    if(f.description?.schema?.type==='object'||!f.description)manualFields.push('Описание');else fields.description=description;
     const dateField=f[s.localDeadline]?[s.localDeadline]:Object.keys(f).filter(k=>f[k].name===s.localDeadline);
-    if(dateField.length!==1)throw Error('Не найдено поле срока «'+s.localDeadline+'». Доступные поля: '+Object.entries(f).map(([k,v])=>v.name+' ('+k+')').join('; '));
     const key=dateField[0];
-    if(key!=='duedate'&&!['date','datetime'].includes(f[key].schema?.type))throw Error('Выбранное поле срока не является датой.');
-    fields[key]=f[key].schema?.type==='datetime'?s.date+'T00:00:00.000+0300':s.date;
-    if(f.reporter&&me?.name)fields.reporter={name:me.name};
+    if(dateField.length!==1||(key!=='duedate'&&!['date','datetime'].includes(f[key]?.schema?.type)))manualFields.push('Срок: '+s.date);
+    else fields[key]=f[key].schema?.type==='datetime'?s.date+'T00:00:00.000+0300':s.date;
+    if(f.reporter&&me?.name)fields.reporter={name:me.name};else manualFields.push('Постановщик: '+(s.requester||''));
     if(s.localPriority) {
       const match=(f.priority?.allowedValues||[]).filter(p=>p.name===s.localPriority||p.id===s.localPriority);
-      if(match.length!==1)throw Error('Приоритет недоступен: '+s.localPriority);fields.priority={id:match[0].id};
+      if(match.length!==1)manualFields.push('Приоритет: '+s.localPriority);else fields.priority={id:match[0].id};
     }
     const missing=[];
     for(const [k,v] of Object.entries(f))if(v.required&&fields[k]===undefined&&k!=='attachment'){
       if(v.defaultValue!==undefined&&v.defaultValue!==null)fields[k]=v.defaultValue;
       else if(!v.hasDefaultValue)missing.push(v.name||k);
     }
-    if(missing.length)throw Error('В локальной Jira обязательны дополнительные поля: '+missing.join(', ')+'. Нужна настройка переноса до создания задачи.');
-    return {fields};
+    return {fields,manualFields:[...new Set([...manualFields,...missing])]};
   },
   imageAsset(meta,attachments,index,base) {
     const src=this.webURL(meta.src,base);

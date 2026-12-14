@@ -271,16 +271,16 @@ async function prepareLocal(s) {
   const metadata=await localMeta();
   const project=metadata.projects?.find(p=>p.key==='KIS');
   const matches=(project?.issuetypes||[]).filter(t=>t.name===s.localType||t.id===s.localType);
-  if(matches.length!==1)throw Error('Не найден тип «'+s.localType+'» в KIS. Доступны: '+(project?.issuetypes||[]).map(t=>t.name).join('; ')+'. Выберите доступное название в поле «Тип задачи в локальной Jira» и повторите перенос.');
+  if(!project?.id)throw Error('Нет доступа к проекту KIS в локальной Jira.');
+  const type=matches.length===1?matches[0]:{fields:{}};
   const me=localData(await localRequest('/rest/api/2/myself'));
-  const reporter=await localReporter(s.requester,me);
-  if(!reporter.name)throw Error('Локальная Jira не вернула логин выбранного постановщика. Нужна проверка формата пользователя.');
-  if(!matches[0].fields?.reporter&&reporter.name!==me.name)throw Error('В проекте KIS недоступно изменение постановщика (репортера). Введите имя пользователя, под которым выполнен вход, или проверьте права.');
+  let reporter={};try{reporter=await localReporter(s.requester,me);}catch(e){log('Постановщик будет выбран вручную: '+e.message);}
   const limits=localData(await localRequest('/rest/api/2/attachment/meta'));
-  if(!limits.enabled)throw Error('В локальной Jira отключены вложения.');
-  const payload=C.localPayload(matches[0],s,issue.jiraDescription,reporter,issue.subject);
-  const deadlineKey=Object.keys(payload.fields).find(k=>k===s.localDeadline||matches[0].fields?.[k]?.name===s.localDeadline);
-  return {payload,limit:limits.uploadLimit,deadlineKey};
+  const plan=C.localPayload(type,s,issue.jiraDescription,reporter,issue.subject);
+  if(matches.length!==1)plan.manualFields.push('Тип задачи: '+s.localType);
+  if(!limits.enabled)plan.manualFields.push('Вложения: загрузка на сервере отключена');
+  const deadlineKey=Object.keys(plan.fields).find(k=>k===s.localDeadline||type.fields?.[k]?.name===s.localDeadline);
+  return {payload:{fields:plan.fields},manualFields:plan.manualFields,projectId:project.id,typeId:type.id,limit:limits.uploadLimit,attachmentsEnabled:limits.enabled,deadlineKey};
 }
 async function recordCompletion() {
   const state=await API.storage.local.get('completions');const completions=state.completions||{};
@@ -288,12 +288,18 @@ async function recordCompletion() {
   await API.storage.local.set({completions});
 }
 async function transferLocal(s,files,prepared) {
+  if(prepared?.manualFields?.length){await prepareLocalForm(s,files,prepared);return;}
   if(prepared?.limit)for(const f of files)if(f.blob.size>prepared.limit)throw Error('Файл превышает лимит локальной Jira: '+f.name);
   if(job.mode==='update'&&prepared){job.localPrepared=prepared;job.expectedDate={field:prepared.deadlineKey,value:prepared.payload.fields[prepared.deadlineKey]};job.stage='uploading';await save();}
   if(!job.localKey) {
     for(const f of files)if(prepared.limit&&f.blob.size>prepared.limit)throw Error('Файл превышает лимит локальной Jira: '+f.name);
     job.stage='sending';job.destination='jira';job.localSettings=s;job.expectedDate=prepared.deadlineKey?{field:prepared.deadlineKey,value:prepared.payload.fields[prepared.deadlineKey]}:null;await save();log('Создаю задачу в локальной Jira, проект KIS…');
     const response=await localRequest('/rest/api/2/issue','POST',prepared.payload);
+    if(response.status===400&&response.data?.errors&&Object.keys(response.data.errors).length){
+      job.stage='preparing';await save();
+      prepared.manualFields=Object.entries(response.data.errors).map(([k,v])=>k+': '+v);
+      await prepareLocalForm(s,files,prepared);return;
+    }
     if(response.status>=400&&response.status<500&&response.status!==408){job.stage='preparing';await save();}
     const created=localData(response);
     if(!/^KIS-\d+$/.test(created.key||''))throw Error('Номер созданной задачи не получен. Проверьте локальную Jira перед повторной отправкой.');
@@ -309,6 +315,10 @@ async function transferLocal(s,files,prepared) {
   if(job.mode==='update') {
     job.stage='updating';await save();log('Обновляю описание и поля локальной Jira '+key+'…');
     const response=await localRequest('/rest/api/2/issue/'+key,'PUT',job.localPrepared.payload);
+    if(response.status===400&&response.data?.errors&&Object.keys(response.data.errors).length){
+      const manual={...job.localPrepared,manualFields:Object.entries(response.data.errors).map(([k,v])=>k+': '+v)};
+      await prepareLocalForm(s,files,manual);return;
+    }
     if(response.status!==204)localData(response);
   }
   const verified=localData(await localRequest('/rest/api/2/issue/'+key+'?fields=attachment,description,'+(job.expectedDate?.field||'duedate')));
@@ -318,7 +328,8 @@ async function transferLocal(s,files,prepared) {
   job.stage='done';await save();await recordCompletion();
   const actual=job.expectedDate?verified.fields?.[job.expectedDate.field]:null;
   const dateOK=!job.expectedDate||actual===job.expectedDate.value||(actual&&job.expectedDate.value.includes('T')&&new Date(actual).getTime()===new Date(job.expectedDate.value).getTime());
-  log(dateOK?'Задача '+key+(job.mode==='update'?' обновлена':' создана')+' в локальной Jira. Все вложения и дата подтверждены. Проверьте описание и изображения по ссылке.':'Задача '+key+' сохранена со всеми вложениями, но дата не подтверждена. Проверьте поле срока в задаче.');
+  if(job.mode==='manual')log('Найдена сохранённая задача '+key+'. Вложения проверены. Изменённые вами поля сохранены без перезаписи; проверьте описание, срок и постановщика в Jira.');
+  else log(dateOK?'Задача '+key+(job.mode==='update'?' обновлена':' создана')+' в локальной Jira. Все вложения и дата подтверждены. Проверьте описание и изображения по ссылке.':'Задача '+key+' сохранена со всеми вложениями, но дата не подтверждена. Проверьте поле срока в задаче.');
 }
 async function redmineOptions(tabId,id) {
   return inTab(tabId,"redmineOptions",[id]);
@@ -406,6 +417,7 @@ $('markDone').onclick=()=>guard(async()=>{
   if(state.settings?.redmine){$('redmine').value=C.redmineBase(state.settings.redmine);await API.storage.local.set({settings:{...state.settings,redmine:$('redmine').value}});}
   issue=state.issue;job=state.job;if(issue)render();if(state.extra)$('extra').value=state.extra;showState();
   if(job?.stage==='sending')log('Предыдущая отправка не подтверждена. Проверьте систему назначения.');
+  else if(job?.stage==='manual')log('Форма Jira ожидает ручного завершения. Сохраните её, затем нажмите «Проверить сохранённую задачу».');
   else if(!job&&state.lastReset)log('Предыдущий перенос сброшен. Можно начать новый перенос.');
   runnerReady=true;
 })().catch(e=>log(e.message));

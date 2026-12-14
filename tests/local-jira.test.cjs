@@ -18,9 +18,10 @@ test('local payload uses the resolved requester rather than a hardcoded account'
   const reporter=C.resolvePerson([{name:'i.petrov',displayName:'Петров Иван'}],'Иван Петров');
   assert.equal(C.localPayload(meta,settings,'description',reporter,'Title').fields.reporter.name,'i.petrov');
 });
-test('missing required fields or wrong deadline stop before creating an issue',()=>{
-  assert.throws(()=>C.localPayload({...meta,fields:{...meta.fields,customfield_9:{name:'Команда',required:true}}},settings,'d',{},'s'),/Команда/);
-  assert.throws(()=>C.localPayload(meta,{...settings,localDeadline:'Нет поля'},'d',{},'s'),/Не найдено поле срока/);
+test('unknown required fields and unavailable deadline are left for manual editing',()=>{
+  const plan=C.localPayload({...meta,fields:{...meta.fields,customfield_9:{name:'Разработчик',required:true}}},settings,'d',{},'s');
+  assert(plan.manualFields.includes('Разработчик'));assert.equal(plan.fields.summary,'s');assert.equal(plan.fields.description,'d');assert.equal(plan.fields.customfield_9,undefined);
+  const deadline=C.localPayload(meta,{...settings,localDeadline:'Нет поля'},'d',{},'s');assert(deadline.manualFields.some(s=>s.startsWith('Срок:')));assert.equal(deadline.fields.duedate,undefined);
 });
 function localContext(){
   const elements={};

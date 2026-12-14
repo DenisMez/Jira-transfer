@@ -23,6 +23,8 @@ function paint(s){
   document.querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=!!s.busy||requesting);
   $('run').disabled=!!s.busy||requesting||(s.stage==='sending'&&(s.jobDestination||'redmine')!=='redmine');
   $('run').textContent=s.stage==='sending'&&(s.jobDestination||'redmine')==='redmine'?'Проверить результат в Redmine':'2. Перенести / обновить';
+  if(s.stage==='manual')$('run').textContent='Проверить сохранённую задачу';
+  $('result').textContent=s.stage==='manual'?'Открыть форму Jira ↗':'Открыть созданную задачу ↗';
 }
 async function refresh(){if(polling||requesting)return;polling=true;try{const s=await send('snapshot');if(s.ready)paint(s);}catch(e){$('status').textContent=e.message;}finally{polling=false;}}
 async function action(command){

@@ -52,13 +52,61 @@ async function prepareLocalUpdate(s,key) {
   if(!issue.jiraDescription)throw Error(issue.jiraError||'Прочитайте исходную Jira заново.');
   const meta=localData(await localRequest('/rest/api/2/issue/'+key+'/editmeta'));
   const me=localData(await localRequest('/rest/api/2/myself'));
-  const reporter=await localReporter(s.requester,me);
-  if(!meta.fields?.reporter&&reporter.name!==me.name)throw Error('Поле постановщика недоступно для изменения в локальной Jira.');
-  const payload=C.localUpdatePayload(meta.fields||{},s,issue.jiraDescription,reporter,issue.subject);
+  let reporter={};try{reporter=await localReporter(s.requester,me);}catch(e){log('Постановщик будет выбран вручную: '+e.message);}
+  const plan=C.localUpdatePayload(meta.fields||{},s,issue.jiraDescription,reporter,issue.subject);
+  const payload={fields:plan.fields};
   const limit=localData(await localRequest('/rest/api/2/attachment/meta'));
-  if(!limit.enabled)throw Error('Вложения локальной Jira отключены.');
+  if(!limit.enabled)plan.manualFields.push('Вложения: загрузка на сервере отключена');
   const deadlineKey=Object.keys(payload.fields).find(k=>k===s.localDeadline||meta.fields[k]?.name===s.localDeadline);
-  return {payload,limit:limit.uploadLimit,deadlineKey};
+  return {payload,manualFields:plan.manualFields,limit:limit.uploadLimit,attachmentsEnabled:limit.enabled,deadlineKey};
+}
+async function prepareLocalForm(s,files,prepared) {
+  // Persist the handoff before opening a form. No issue POST/PUT is made here.
+  prepared.existing=!!job.localKey;
+  job.manual=true;job.manualSettings=s;job.manualIssue=structuredClone(issue);job.manualPrepared=prepared;
+  job.manualFileNames=[];job.stage='manual';
+  for(const file of files){
+    await fileStore(job.id+':manual:'+file.name,file);
+    await download(file.blob,file.name); // Match the hashed names used in the description.
+    job.manualFileNames.push(file.name);
+  }
+  await save();
+  let url=LOCAL+'/secure/CreateIssue!default.jspa';
+  if(job.localKey){
+    const current=localData(await localRequest('/rest/api/2/issue/'+job.localKey+'?fields=description'));
+    if(!/^\d+$/.test(String(current.id)))throw Error('Не получен ID существующей задачи для формы редактирования.');
+    url=LOCAL+'/secure/EditIssue!default.jspa?id='+current.id;
+  }else{
+    const params=new URLSearchParams();if(prepared.projectId)params.set('pid',prepared.projectId);if(prepared.typeId)params.set('issuetype',prepared.typeId);
+    url+='?'+params;
+  }
+  const tab=await API.tabs.create({url,active:true});job.manualTabId=tab.id;job.result=url;await save();
+  for(let i=0;i<120;i++){if((await API.tabs.get(tab.id)).status==='complete')break;await sleep(250);}
+  const encoded=[];
+  for(const file of files)if(prepared.attachmentsEnabled!==false&&(!prepared.limit||file.blob.size<=prepared.limit))encoded.push({name:file.name,type:file.blob.type,data:await blobData(file.blob)});
+  const result=await inTab(tab.id,'fillLocalForm',[s,issue,prepared,encoded,job.id]);
+  job.manualWarnings=[...new Set([...(prepared.manualFields||[]),...(result.manualFields||[])])];await save();
+  log('Форма Jira подготовлена без отправки. Проверьте и заполните вручную: '+job.manualWarnings.join('; ')+'. Сохраните форму в Jira, затем нажмите «Проверить сохранённую задачу». Файлы также сохранены в Загрузки/Jira-Redmine/'+issue.key+'.');
+}
+async function resumeLocalForm(s) {
+  if(s.destination!=='jira'||C.destinationOf(job)!=='jira'||job.source!==issue.url)throw Error('Сначала завершите или сбросьте предыдущую ручную форму Jira.');
+  const original=job.manualSettings||s;
+  const target=await findExisting(original,job);
+  if(!target){
+    if(job.manualTabId){try{await API.tabs.update(job.manualTabId,{active:true});}catch{log('Форма закрыта. Проверьте Jira перед сбросом и повторным переносом. Файлы сохранены в загрузках.');return;}}
+    log('Задача ещё не найдена в Jira. Заполните оставшиеся поля и сохраните подготовленную форму. Повторное создание не запускается.');return;
+  }
+  const actual=localData(await localRequest('/rest/api/2/issue/'+target.key+'?fields=description'));
+  if(!actual.fields?.description?.includes(job.source))throw Error('В найденной задаче нет ссылки на исходную Jira. Проверьте описание в ручной форме.');
+  const files=[];
+  for(const name of job.manualFileNames||[]){const file=await fileStore(job.id+':manual:'+name);if(!file)throw Error('Не найден сохранённый файл '+name+'. Он также находится в загрузках.');files.push(file);}
+  if(job.manualPrepared?.attachmentsEnabled===false){log('Задача найдена, но вложения на сервере отключены. Файлы сохранены в загрузках; обратитесь к администратору Jira.');return;}
+  issue=structuredClone(job.manualIssue);job.localKey=target.key;job.result=target.url;job.mode='manual';job.stage='uploading';await save();
+  // Only attach missing files. Keep every field the user edited in the form.
+  const allowed=files.filter(file=>!job.manualPrepared?.limit||file.blob.size<=job.manualPrepared.limit);
+  await transferLocal(original,allowed,{limit:job.manualPrepared?.limit});
+  if(allowed.length!==files.length)log($('status').textContent+' Файлы сверх лимита Jira остались только в загрузках: '+files.filter(f=>!allowed.includes(f)).map(f=>f.name).join('; '));
+  if(job.stage==='done')reportSkippedPages();
 }
 async function updateRedmine(s,files,target) {
   const canonical=C.redmineIssue(target.url);if(!canonical)throw Error('Не распознан адрес существующей задачи Redmine.');
@@ -85,6 +133,7 @@ async function recoverRedmine(s) {
 }
 async function transfer() {
   const s=settings();if(!issue||issue.key!==s.jira.key)throw Error('Сначала прочитайте эту задачу.');
+  if(job?.manual&&job.stage!=='done')return resumeLocalForm(s);
   if(job?.stage==='sending'){
     if(C.destinationOf(job)==='redmine'&&s.destination==='redmine')return recoverRedmine(s);
     throw Error('Сначала проверьте результат предыдущего создания в системе назначения.');
@@ -119,7 +168,7 @@ async function transfer() {
   if(s.destination==='jira'){
     prepared.payload.fields.description=issue.jiraDescription;
     job.localPrepared=prepared;await save();
-    await transferLocal(s,files,prepared);reportSkippedPages();return;
+    await transferLocal(s,files,prepared);if(job.stage==='done')reportSkippedPages();return;
   }
   if(target){await updateRedmine(s,files,target);reportSkippedPages();return;}
   await createRedmine(s,files);if(job.stage==='done')reportSkippedPages();
