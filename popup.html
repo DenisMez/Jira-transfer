@@ -10,6 +10,11 @@
 <label>Выполнить до<input id="date" type="date"></label>
 <label>Имя и фамилия постановщика<input id="requester" placeholder="Например, Денис Мезенцев" autocomplete="name"></label>
 <label>Куда перенести<select id="destination"><option value="redmine">Redmine</option><option value="jira">Локальная Jira · KIS</option></select></label>
+<section id="localSettings" hidden>
+<label>Тип задачи в локальной Jira<input id="localType" list="localTypes" value="Доработка" placeholder="Выберите тип из Jira"></label><datalist id="localTypes"></datalist>
+<button id="loadLocal" class="secondary">Загрузить типы из локальной Jira</button>
+<p class="hint">Выберите точное название доступного типа. В разных системах типы могут называться по-разному.</p>
+</section>
 <button id="read">1. Прочитать задачу</button>
 <section id="preview" hidden>
 <h2 id="subject"></h2>

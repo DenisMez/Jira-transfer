@@ -271,7 +271,7 @@ async function prepareLocal(s) {
   const metadata=await localMeta();
   const project=metadata.projects?.find(p=>p.key==='KIS');
   const matches=(project?.issuetypes||[]).filter(t=>t.name===s.localType||t.id===s.localType);
-  if(matches.length!==1)throw Error('Не найден тип «'+s.localType+'» в KIS. Доступны: '+(project?.issuetypes||[]).map(t=>t.name).join('; '));
+  if(matches.length!==1)throw Error('Не найден тип «'+s.localType+'» в KIS. Доступны: '+(project?.issuetypes||[]).map(t=>t.name).join('; ')+'. Выберите доступное название в поле «Тип задачи в локальной Jira» и повторите перенос.');
   const me=localData(await localRequest('/rest/api/2/myself'));
   const reporter=await localReporter(s.requester,me);
   if(!reporter.name)throw Error('Локальная Jira не вернула логин выбранного постановщика. Нужна проверка формата пользователя.');
