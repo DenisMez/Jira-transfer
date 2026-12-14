@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Облтех — перенос задач",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "icons": {
     "16": "assets/icons/icon-16.png",
     "32": "assets/icons/icon-32.png",

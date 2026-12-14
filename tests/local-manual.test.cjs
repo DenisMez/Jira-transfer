@@ -73,3 +73,58 @@ test('form filling keeps unknown developer blank and never submits the form',asy
   assert.equal(vm.runInContext('nodes.summary.value',ctx),'Task [22334]');assert.equal(vm.runInContext('nodes.description.value',ctx),'Original description');
   assert.equal(vm.runInContext('nodes.customfield_10401.value',ctx),'');assert.equal(result.error,undefined);
 });
+async function repairContext(description=''){
+  const ctx=context();ctx.remoteDescription=description;
+  vm.runInContext("issue.jiraDescription+='\\n\\nПервоисточник: '+issue.url;",ctx);
+  await vm.runInContext('transferLocal(s,files,prepared)',ctx);
+  vm.runInContext(`API.tabs.get=async()=>({status:'complete',url:'http://jira.oblteh:8080/browse/KIS-999'});
+    findExisting=async()=>({key:'KIS-999',url:'http://jira.oblteh:8080/browse/KIS-999'});
+    localRequest=async(path,method='GET',body)=>{
+      calls.push({path,method,body});
+      if(method==='PUT'){remoteDescription=body.fields.description;if(globalThis.losePut){losePut=false;throw Error('response lost');}return {status:204};}
+      return {status:200,data:{fields:{summary:'Task [22334]',description:remoteDescription,attachment:[]}}};
+    };`,ctx);return ctx;
+}
+test('a blank description in the confirmed manual task is repaired using description-only PUT',async()=>{
+  const ctx=await repairContext();await vm.runInContext('resumeLocalForm(s)',ctx);
+  assert.equal(vm.runInContext('job.stage',ctx),'done');
+  const changes=vm.runInContext('calls.filter(c=>c.method!=="GET")',ctx);
+  assert.equal(changes.length,1);assert.equal(changes[0].method,'PUT');assert.deepEqual(Object.keys(changes[0].body.fields),['description']);
+  assert.match(ctx.remoteDescription,/Original description/);assert.match(ctx.remoteDescription,/Первоисточник:/);
+});
+test('manual text without a source link is preserved and the link is appended',async()=>{
+  const ctx=await repairContext('User-edited text');await vm.runInContext('resumeLocalForm(s)',ctx);
+  assert.equal(ctx.remoteDescription,'User-edited text\n\nПервоисточник: https://jira.mos.social/browse/X-22334');
+});
+test('an unrelated tab never authorizes repair of a blank task with the same number',async()=>{
+  const ctx=await repairContext();vm.runInContext("API.tabs.get=async()=>({url:'http://jira.oblteh:8080/browse/KIS-1'});",ctx);
+  await assert.rejects(vm.runInContext('resumeLocalForm(s)',ctx),/не подтверждена/);
+  assert.equal(vm.runInContext('calls.filter(c=>c.method!=="GET").length',ctx),0);
+});
+test('mismatched suffix or a conflicting source blocks automatic description repair',async()=>{
+  for(const mode of ['number','source']){
+    const ctx=await repairContext(mode==='source'?'Первоисточник: https://jira.mos.social/browse/X-11111':'');
+    if(mode==='number')vm.runInContext("job.manualIssue.subject='Task [11111]';",ctx);
+    await assert.rejects(vm.runInContext('resumeLocalForm(s)',ctx),mode==='number'?/Номер Jira/:/другой первоисточник/);
+    assert.equal(vm.runInContext('calls.filter(c=>c.method!=="GET").length',ctx),0);
+  }
+});
+test('lost repair response resumes the same task without POST or repeated field updates',async()=>{
+  const ctx=await repairContext();ctx.losePut=true;
+  await assert.rejects(vm.runInContext('resumeLocalForm(s)',ctx),/response lost/);
+  assert.equal(vm.runInContext('job.localKey',ctx),'KIS-999');
+  await vm.runInContext('resumeLocalForm(s)',ctx);
+  assert.equal(vm.runInContext('job.stage',ctx),'done');assert.equal(vm.runInContext('calls.filter(c=>c.method!=="GET").length',ctx),1);
+});
+test('the description Text control is selected before filling a hidden rich text backing field',async()=>{
+  const ctx=context();vm.runInContext(`
+    clicks=0;form={dataset:{},elements:[],querySelectorAll:()=>[],prepend:()=>{}};
+    const field=(id)=>({id,value:'',tagName:'TEXTAREA',type:'textarea',offsetParent:{},dispatchEvent:()=>{},getAttribute:()=>''});
+    nodes={summary:field('summary'),description:field('description')};nodes.summary.form=form;
+    nodes.description.offsetParent=null;nodes.description.parentElement={parentElement:form,querySelectorAll:()=>[{textContent:'Текст',offsetParent:{},click:()=>{clicks++;nodes.description.offsetParent={};}}]};
+    document.getElementById=id=>nodes[id];document.querySelector=()=>null;document.createElement=()=>({style:{},append:()=>{}});
+    getComputedStyle=e=>({display:e.offsetParent?'block':'none'});Event=class{};location={origin:'http://jira.oblteh:8080'};
+  `,ctx);
+  const result=await vm.runInContext("Injected.fillLocalForm({},issue,prepared,[],'run-1')",ctx);
+  assert.equal(result.error,undefined);assert.equal(vm.runInContext('clicks',ctx),1);assert.equal(vm.runInContext('nodes.description.value',ctx),'Original description');
+});

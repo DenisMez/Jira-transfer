@@ -96,8 +96,32 @@ async function resumeLocalForm(s) {
     if(job.manualTabId){try{await API.tabs.update(job.manualTabId,{active:true});}catch{log('Форма закрыта. Проверьте Jira перед сбросом и повторным переносом. Файлы сохранены в загрузках.');return;}}
     log('Задача ещё не найдена в Jira. Заполните оставшиеся поля и сохраните подготовленную форму. Повторное создание не запускается.');return;
   }
-  const actual=localData(await localRequest('/rest/api/2/issue/'+target.key+'?fields=description'));
-  if(!actual.fields?.description?.includes(job.source))throw Error('В найденной задаче нет ссылки на исходную Jira. Проверьте описание в ручной форме.');
+  const actual=localData(await localRequest('/rest/api/2/issue/'+target.key+'?fields=description,summary'));
+  if(!actual.fields?.description?.includes(job.source)){
+    let owned=job.localKey===target.key;
+    if(!owned&&job.manualTabId){
+      try{
+        const tab=await API.tabs.get(job.manualTabId),url=new URL(tab.url);
+        const key=url.pathname.match(/^\/(?:browse\/|projects\/KIS\/issues\/)(KIS-\d+)\/?$/)?.[1];
+        owned=url.origin===LOCAL&&key===target.key;
+      }catch{}
+    }
+    if(!owned)throw Error('В найденной задаче нет ссылки на исходную Jira. Нужна проверка: задача не подтверждена вкладкой ручного создания.');
+    if(C.issueIdentity(actual.fields?.summary)?.number!==C.issueIdentity(job.manualIssue?.subject)?.number)throw Error('Номер Jira в найденной задаче изменился. Описание не заменено.');
+    if(actual.fields.description!=null&&typeof actual.fields.description!=='string')throw Error('Описание Jira имеет неподдерживаемый формат. Заполните его вручную.');
+    const old=actual.fields.description||'';
+    C.pickExisting([{key:target.key,subject:actual.fields.summary,description:old}],job.manualIssue.subject,job.source);
+    const description=old.trim()?old+'\n\nПервоисточник: '+job.source:job.manualIssue.jiraDescription;
+    if(!description?.includes(job.source))throw Error('Не найдено сохранённое описание с первоисточником. Перечитайте исходную задачу после завершения текущего переноса.');
+    // Pin the confirmed task before PUT so a lost response can never lead to a new issue.
+    job.localKey=target.key;job.result=target.url;await save();
+    log(old.trim()?'Добавляю первоисточник, сохраняя введённое вами описание…':'Восстанавливаю пустое описание из сохранённой постановки Jira…');
+    const response=await localRequest('/rest/api/2/issue/'+target.key,'PUT',{fields:{description}});
+    if(response.status!==204)localData(response);
+    const checked=localData(await localRequest('/rest/api/2/issue/'+target.key+'?fields=description'));
+    if(checked.fields?.description!==description)throw Error('Описание не подтверждено сервером. Задача уже известна; повторное создание не запускается.');
+    job.manualIssue.jiraDescription=description;await save();
+  }
   const files=[];
   for(const name of job.manualFileNames||[]){const file=await fileStore(job.id+':manual:'+name);if(!file)throw Error('Не найден сохранённый файл '+name+'. Он также находится в загрузках.');files.push(file);}
   if(job.manualPrepared?.attachmentsEnabled===false){log('Задача найдена, но вложения на сервере отключены. Файлы сохранены в загрузках; обратитесь к администратору Jira.');return;}

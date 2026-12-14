@@ -16,8 +16,17 @@ globalThis.Injected={
     };
     set('summary',issue.subject);
     const desc=document.getElementById('description');
-    const visual=[...form.querySelectorAll('iframe')].some(e=>e.offsetParent!==null);
-    if(desc&&desc.offsetParent!==null&&getComputedStyle(desc).display!=='none'&&!visual)set('description',issue.jiraDescription);else manualFields.push('Описание: переключите редактор в текстовый режим и вставьте подготовленный текст ниже');
+    // Jira uses separate editors for description and comment. Switch only the
+    // description editor, never a global Text button or the comment editor.
+    let region=desc?.parentElement;
+    while(region&&region!==form){
+      const buttons=[...region.querySelectorAll('button,[role=radio],[role=tab],a')].filter(e=>/^(Текст|Text)$/i.test(e.textContent.trim())&&e.offsetParent!==null);
+      if(buttons.length===1){buttons[0].click();break;}
+      if(buttons.length>1)break;
+      region=region.parentElement;
+    }
+    for(let i=0;i<20&&desc&&(desc.offsetParent===null||getComputedStyle(desc).display==='none');i++)await new Promise(r=>setTimeout(r,100));
+    if(desc&&desc.offsetParent!==null&&getComputedStyle(desc).display!=='none')set('description',issue.jiraDescription);else manualFields.push('Описание: переключите редактор в текстовый режим и вставьте подготовленный текст ниже');
     for(const [key,value]of Object.entries(fields)){
       if(['project','issuetype','summary','description'].includes(key))continue;
       if(key==='reporter'){
